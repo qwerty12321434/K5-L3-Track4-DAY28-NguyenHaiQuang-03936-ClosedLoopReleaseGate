@@ -14,7 +14,7 @@ def rule_of_three_upper_bound(n_runs: int, alpha: float = 0.05) -> float:
     """
     if n_runs <= 0:
         raise ValueError("n_runs phải nguyên dương")
-    return 0.0
+    return float(1.0 - alpha ** (1.0 / n_runs))
 
 
 def wilson_interval(k_success: int, n_total: int, z: float = 1.96) -> tuple[float, float]:
@@ -26,7 +26,25 @@ def wilson_interval(k_success: int, n_total: int, z: float = 1.96) -> tuple[floa
         half = (z / denom) * sqrt(p_hat * (1 - p_hat) / N + z^2 / (4 N^2))
     Trả về `(max(0.0, center - half), min(1.0, center + half))`. Ném `ValueError` nếu `n_total <= 0` hoặc `k_success` ngoài `[0, n_total]`.
     """
-    raise NotImplementedError("TODO CP4: wilson_interval")
+    if n_total <= 0:
+        raise ValueError("n_total phải nguyên dương")
+    if k_success < 0 or k_success > n_total:
+        raise ValueError("k_success phải nằm trong [0, n_total]")
+
+    p_hat = k_success / n_total
+    z2 = z ** 2
+
+    denom = 1.0 + z2 / n_total
+    center = (p_hat + z2 / (2.0 * n_total)) / denom
+    half = (z / denom) * math.sqrt(
+        p_hat * (1.0 - p_hat) / n_total
+        + z2 / (4.0 * n_total ** 2)
+    )
+
+    return (
+        float(max(0.0, center - half)),
+        float(min(1.0, center + half)),
+    )
 
 
 def paired_rollout_diff(v1_pass: np.ndarray, v2_pass: np.ndarray) -> dict:
@@ -41,7 +59,28 @@ def paired_rollout_diff(v1_pass: np.ndarray, v2_pass: np.ndarray) -> dict:
         - "discordant_pairs" : `v1_only + v2_only` (những cặp cần mở log ra xem)
         - "net_gain_rate"    : `(v2_only - v1_only) / N`
     """
-    raise NotImplementedError("TODO CP4: paired_rollout_diff")
+    v1 = np.asarray(v1_pass, dtype=bool).ravel()
+    v2 = np.asarray(v2_pass, dtype=bool).ravel()
+
+    if v1.shape != v2.shape:
+        raise ValueError("v1_pass and v2_pass must have the same shape")
+
+    n = len(v1)
+
+    both_pass = int(np.sum(v1 & v2))
+    v1_only = int(np.sum(v1 & ~v2))
+    v2_only = int(np.sum(~v1 & v2))
+    both_fail = int(np.sum(~v1 & ~v2))
+
+    return {
+        "n_pairs": n,
+        "both_pass": both_pass,
+        "v1_only": v1_only,
+        "v2_only": v2_only,
+        "both_fail": both_fail,
+        "discordant_pairs": v1_only + v2_only,
+        "net_gain_rate": float((v2_only - v1_only) / n) if n else 0.0,
+    }
 
 
 def oracle_bottleneck_attribution(base_rate: float, oracle_rates: dict[str, float]) -> dict:
@@ -56,7 +95,32 @@ def oracle_bottleneck_attribution(base_rate: float, oracle_rates: dict[str, floa
         - "top_bottleneck" : tên khối có mức tăng lớn nhất (nếu bằng nhau trong 1e-12 thì ưu tiên theo thứ tự chữ cái).
         - "top_gain"       : mức tăng của `top_bottleneck`.
     """
-    raise NotImplementedError("TODO CP4: oracle_bottleneck_attribution")
+    gains = {
+        name: float(rate - base_rate)
+        for name, rate in oracle_rates.items()
+    }
+
+    sorted_gains = dict(
+        sorted(gains.items(), key=lambda item: (-item[1], item[0]))
+    )
+
+    if not sorted_gains:
+        return {
+            "gains": {},
+            "top_bottleneck": None,
+            "top_gain": 0.0,
+        }
+
+    top_bottleneck = min(
+        gains,
+        key=lambda name: (-gains[name], name),
+    )
+
+    return {
+        "gains": sorted_gains,
+        "top_bottleneck": top_bottleneck,
+        "top_gain": gains[top_bottleneck],
+    }
 
 
 def scene_cluster_bootstrap_ci(
@@ -76,4 +140,42 @@ def scene_cluster_bootstrap_ci(
            `ep_success` của các cụm được chọn và tính tỷ lệ thành công trung bình của lượt bootstrap đó.
         3. Trả về `(low, high)` là phân vị `100 * (alpha / 2)` và `100 * (1 - alpha / 2)` của `n_boot` tỷ lệ này.
     """
-    raise NotImplementedError("TODO CP4: scene_cluster_bootstrap_ci")
+    success = np.asarray(ep_success, dtype=float).ravel()
+    clusters = np.asarray(cluster_ids).ravel()
+
+    if success.shape != clusters.shape:
+        raise ValueError("ep_success and cluster_ids must have the same shape")
+
+    if success.size == 0:
+        raise ValueError("Dữ liệu không được rỗng")
+
+    if n_boot <= 0:
+        raise ValueError("n_boot phải nguyên dương")
+
+    if not 0 < alpha < 1:
+        raise ValueError("alpha phải nằm trong khoảng (0, 1)")
+
+    uniq = np.unique(clusters)
+    rng = np.random.default_rng(seed)
+
+    cluster_indices = {
+        cluster: np.flatnonzero(clusters == cluster)
+        for cluster in uniq
+    }
+
+    bootstrap_rates = np.empty(n_boot, dtype=float)
+
+    for b in range(n_boot):
+        sampled = rng.choice(uniq, size=len(uniq), replace=True)
+
+        sampled_success = np.concatenate([
+            success[cluster_indices[cluster]]
+            for cluster in sampled
+        ])
+
+        bootstrap_rates[b] = np.mean(sampled_success)
+
+    low = float(np.percentile(bootstrap_rates, 100 * alpha / 2))
+    high = float(np.percentile(bootstrap_rates, 100 * (1 - alpha / 2)))
+
+    return low, high
